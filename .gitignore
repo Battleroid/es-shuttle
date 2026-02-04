@@ -1,0 +1,24 @@
+# Binaries
+es-shuttle
+*.exe
+
+# Config files with credentials
+config.yaml
+config.json
+
+# Dead letter queue
+dlq/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Test coverage
+coverage.out
+coverage.html

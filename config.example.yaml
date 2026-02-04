@@ -1,0 +1,58 @@
+# es-shuttle configuration example
+# Copy this file to config.yaml and modify as needed
+
+# Source cluster configuration
+# Credentials can also be set via environment variables:
+#   ES_SHUTTLE_SOURCE_USERNAME
+#   ES_SHUTTLE_SOURCE_PASSWORD
+source:
+  url: "https://source-opensearch:9200"
+  username: "admin"
+  password: ""  # Prefer using ES_SHUTTLE_SOURCE_PASSWORD env var
+  insecure: false  # Set to true to skip TLS verification
+
+# Destination cluster configuration
+# Credentials can also be set via environment variables:
+#   ES_SHUTTLE_DEST_USERNAME
+#   ES_SHUTTLE_DEST_PASSWORD
+destination:
+  url: "https://dest-opensearch:9200"
+  username: "admin"
+  password: ""  # Prefer using ES_SHUTTLE_DEST_PASSWORD env var
+  insecure: false  # Set to true to skip TLS verification
+
+# Indices to shuttle (supports wildcards)
+indices:
+  - "logs-*"
+  - "metrics-2024.*"
+  - "specific-index-name"
+
+# Scroll API configuration
+scroll:
+  size: 1000         # Documents per scroll batch
+  timeout: 15m        # Scroll context timeout
+
+# Bulk indexing configuration
+bulk:
+  batch_size: 500    # Documents per bulk request
+  flush_bytes: 5242880  # 5MB - flush when buffer exceeds this size
+  workers: 2         # Number of parallel bulk workers
+  timeout: 60s       # Bulk request timeout
+  preserve_ids: true # Keep original document IDs
+
+# Retry configuration for handling 429s and server errors
+retry:
+  max_retries: 5     # Maximum number of retry attempts
+  initial_wait: 1s   # Initial wait time between retries
+  max_wait: 30s      # Maximum wait time (exponential backoff capped here)
+  multiplier: 2.0    # Backoff multiplier
+
+# Dead letter queue configuration
+dlq:
+  enabled: true      # Enable DLQ for failed documents
+  directory: "./dlq" # Directory to store failed documents
+
+# Logging configuration
+logging:
+  level: "info"      # Log level: debug, info, warn, error
+  format: "console"  # Output format: console or json
