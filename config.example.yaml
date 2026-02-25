@@ -27,10 +27,9 @@ indices:
   - "metrics-2024.*"
   - "specific-index-name"
 
-# Scroll API configuration
-scroll:
-  size: 1000         # Documents per scroll batch
-  timeout: 15m        # Scroll context timeout
+# Search configuration (uses search_after for stateless, resumable pagination)
+search:
+  size: 1000         # Documents per search batch
 
 # Bulk indexing configuration
 bulk:

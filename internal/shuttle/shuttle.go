@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -190,15 +191,8 @@ func (s *Shuttle) processIndex(ctx context.Context, index string) error {
 		Str("index", index).
 		Msg("Processing index")
 
-	// STREAMING ARCHITECTURE:
-	// - docChan is a bounded buffer that holds batches in-flight
-	// - Scroll goroutine produces batches into the channel (pull from source)
-	// - Worker goroutines consume batches from the channel (push to dest)
-	// - This ensures we never hold the entire index in memory
-	// - Channel size is small (workers*2) to apply backpressure if dest is slow
 	docChan := make(chan []client.Hit, s.config.Bulk.Workers*2)
 
-	// Start bulk indexing workers FIRST - they block waiting for data
 	var wg sync.WaitGroup
 	workerErrors := make(chan error, s.config.Bulk.Workers)
 
@@ -217,18 +211,14 @@ func (s *Shuttle) processIndex(ctx context.Context, index string) error {
 		Int("channel_buffer", s.config.Bulk.Workers*2).
 		Msg("Started concurrent pull/push pipeline")
 
-	// Scroll through source - runs concurrently with workers
-	// As each batch is fetched, it's immediately available for workers to index
-	scrollErr := s.scrollIndex(ctx, index, docChan)
+	searchErr := s.searchIndex(ctx, index, docChan)
 	close(docChan)
 
-	// Wait for all in-flight batches to finish indexing
 	wg.Wait()
 	close(workerErrors)
 
-	// Check for errors
-	if scrollErr != nil {
-		return fmt.Errorf("scroll error: %w", scrollErr)
+	if searchErr != nil {
+		return fmt.Errorf("search error: %w", searchErr)
 	}
 
 	for err := range workerErrors {
@@ -240,16 +230,8 @@ func (s *Shuttle) processIndex(ctx context.Context, index string) error {
 	return nil
 }
 
-func (s *Shuttle) scrollIndex(ctx context.Context, index string, docChan chan<- []client.Hit) error {
-	var scrollID string
-	defer func() {
-		if scrollID != "" {
-			if err := s.sourceClient.ClearScroll(context.Background(), scrollID); err != nil {
-				s.logger.Warn().Err(err).Msg("Failed to clear scroll")
-			}
-		}
-	}()
-
+func (s *Shuttle) searchIndex(ctx context.Context, index string, docChan chan<- []client.Hit) error {
+	var searchAfter []interface{}
 	totalDocs := 0
 	batchNum := 0
 
@@ -258,32 +240,32 @@ func (s *Shuttle) scrollIndex(ctx context.Context, index string, docChan chan<- 
 			return err
 		}
 
-		resp, err := s.sourceClient.Scroll(ctx, index, s.config.Scroll.Timeout, s.config.Scroll.Size, scrollID)
+		resp, err := s.sourceClient.Search(ctx, index, s.config.Search.Size, searchAfter)
 		if err != nil {
-			return fmt.Errorf("scroll request failed: %w", err)
+			return fmt.Errorf("search request failed: %w", err)
 		}
-
-		scrollID = resp.ScrollID
 
 		if len(resp.Hits.Hits) == 0 {
 			s.logger.Info().
 				Str("index", index).
 				Int("total_docs", totalDocs).
-				Msg("Scroll completed")
+				Msg("Search completed")
 			return nil
 		}
 
 		batchNum++
 		totalDocs += len(resp.Hits.Hits)
 
+		lastHit := resp.Hits.Hits[len(resp.Hits.Hits)-1]
+		searchAfter = lastHit.Sort
+
 		s.logger.Debug().
 			Str("index", index).
 			Int("batch", batchNum).
 			Int("docs", len(resp.Hits.Hits)).
 			Int("total", totalDocs).
-			Msg("Received batch from scroll")
+			Msg("Received batch from search")
 
-		// Send documents to workers
 		select {
 		case docChan <- resp.Hits.Hits:
 		case <-ctx.Done():
@@ -394,6 +376,106 @@ func (s *Shuttle) processBatch(ctx context.Context, docs []client.Hit, logger ze
 		Msg("Bulk request completed")
 
 	return nil
+}
+
+// RetryDLQ loads DLQ files from disk and re-indexes them to the destination cluster.
+// Original DLQ files are removed after processing; any documents that still fail
+// are written to new DLQ files.
+func (s *Shuttle) RetryDLQ(ctx context.Context) (*Stats, error) {
+	startTime := time.Now()
+
+	docs, files, err := dlq.LoadFiles(s.config.DLQ.Directory)
+	if err != nil {
+		return nil, fmt.Errorf("loading DLQ files: %w", err)
+	}
+
+	if len(docs) == 0 {
+		s.logger.Info().Msg("No DLQ documents found to retry")
+		return &s.stats, nil
+	}
+
+	atomic.StoreInt64(&s.stats.ExpectedTotal, int64(len(docs)))
+
+	s.logger.Info().
+		Int("documents", len(docs)).
+		Int("files", len(files)).
+		Msg("Loaded DLQ documents for retry")
+
+	progressCtx, cancelProgress := context.WithCancel(ctx)
+	go s.reportProgress(progressCtx, startTime)
+	defer cancelProgress()
+
+	docChan := make(chan []client.Hit, s.config.Bulk.Workers*2)
+
+	var wg sync.WaitGroup
+	workerErrors := make(chan error, s.config.Bulk.Workers)
+
+	for i := 0; i < s.config.Bulk.Workers; i++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			if err := s.bulkWorker(ctx, workerID, "dlq-retry", docChan); err != nil {
+				workerErrors <- err
+			}
+		}(i)
+	}
+
+	batchSize := s.config.Search.Size
+	for i := 0; i < len(docs); i += batchSize {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+
+		end := i + batchSize
+		if end > len(docs) {
+			end = len(docs)
+		}
+
+		batch := make([]client.Hit, 0, end-i)
+		for _, doc := range docs[i:end] {
+			batch = append(batch, client.Hit{
+				Index:  doc.Index,
+				ID:     doc.ID,
+				Source: doc.Source,
+			})
+		}
+
+		atomic.AddInt64(&s.stats.TotalDocuments, int64(len(batch)))
+
+		select {
+		case docChan <- batch:
+		case <-ctx.Done():
+		}
+	}
+
+	close(docChan)
+	wg.Wait()
+	close(workerErrors)
+
+	for err := range workerErrors {
+		if err != nil {
+			s.logger.Error().Err(err).Msg("Worker error during DLQ retry")
+		}
+	}
+
+	cancelProgress()
+
+	if err := s.dlq.Close(); err != nil {
+		s.logger.Error().Err(err).Msg("Failed to close DLQ")
+	}
+
+	for _, f := range files {
+		if err := os.Remove(f); err != nil {
+			s.logger.Warn().Err(err).Str("file", f).Msg("Failed to remove processed DLQ file")
+		} else {
+			s.logger.Debug().Str("file", f).Msg("Removed processed DLQ file")
+		}
+	}
+
+	s.stats.Duration = time.Since(startTime)
+	s.stats.FailedDocuments = int64(s.dlq.Count())
+
+	return &s.stats, nil
 }
 
 // GetStats returns the current statistics

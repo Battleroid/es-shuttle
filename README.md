@@ -4,11 +4,11 @@ A fault-tolerant CLI tool for backfilling data between OpenSearch/Elasticsearch 
 
 ## Features
 
-- **Scroll & Bulk**: Efficiently scrolls through source indices and bulk indexes to destination
+- **Stateless Pagination**: Uses `search_after` for resumable, fault-tolerant reads from source
 - **Fault Tolerant**: Handles 429s (rate limiting) and server errors with exponential backoff
-- **Configurable**: Adjustable timeouts, batch sizes, and worker counts
+- **Configurable**: Adjustable batch sizes, worker counts, and retry behavior
 - **Flexible Configuration**: CLI flags, environment variables, or YAML/JSON config files
-- **Dead Letter Queue**: Failed documents are saved to disk for later processing
+- **Dead Letter Queue**: Failed documents are saved to disk and can be retried with `es-shuttle retry`
 - **Detailed Reporting**: Summary of transferred documents, failures, and throughput
 - **Debug Mode**: Verbose logging for troubleshooting
 
@@ -57,7 +57,7 @@ export ES_SHUTTLE_DEST_PASSWORD="dest-password"
   --source-url https://source:9200 \
   --dest-url https://dest:9200 \
   --indices "logs-*,metrics-*" \
-  --scroll-size 1000 \
+  --search-size 1000 \
   --bulk-workers 4
 ```
 
@@ -114,8 +114,7 @@ Run Flags:
       --dest-password string    destination cluster password
       --dest-insecure           skip TLS verification for destination
       --indices strings         comma-separated list of indices or patterns
-      --scroll-size int         documents per scroll batch (default 1000)
-      --scroll-timeout string   scroll context timeout (default "5m")
+      --search-size int         documents per search batch (default 1000)
       --bulk-batch-size int     documents per bulk request (default 500)
       --bulk-workers int        parallel bulk workers (default 2)
       --bulk-timeout string     bulk request timeout (default "60s")
@@ -125,6 +124,18 @@ Run Flags:
       --max-wait string         max retry wait time (default "30s")
       --dlq-enabled             enable dead letter queue (default true)
       --dlq-directory string    DLQ directory (default "./dlq")
+
+Retry Flags:
+      --dest-url string         destination cluster URL
+      --dest-username string    destination cluster username
+      --dest-password string    destination cluster password
+      --dest-insecure           skip TLS verification for destination
+      --dlq-directory string    DLQ directory to read from (default from config)
+      --bulk-workers int        parallel bulk workers (default from config)
+      --bulk-timeout string     bulk request timeout (default from config)
+      --max-retries int         max retries for failed requests (default from config)
+      --initial-wait string     initial retry wait time (default from config)
+      --max-wait string         max retry wait time (default from config)
 ```
 
 ## Commands
@@ -136,6 +147,25 @@ Run the data shuttle operation:
 ```bash
 es-shuttle run --config config.yaml
 ```
+
+### retry
+
+Retry failed documents from the dead letter queue:
+
+```bash
+# Retry using the same config as the original run
+es-shuttle retry --config config.yaml
+
+# Retry with a specific DLQ directory
+es-shuttle retry --config config.yaml --dlq-directory ./dlq
+
+# Retry with destination overrides
+es-shuttle retry --dest-url https://dest:9200 --dlq-directory ./dlq
+```
+
+Documents that still fail are written to new DLQ files. The original DLQ files
+are removed after processing, so successive retries only process the remaining
+failures.
 
 ### validate
 
@@ -170,15 +200,19 @@ Failed documents are saved to the DLQ directory as JSON files. Each file contain
 ]
 ```
 
-To retry failed documents, you can process the DLQ files and re-index them.
+Use `es-shuttle retry` to re-index failed documents:
+
+```bash
+es-shuttle retry --config config.yaml
+```
 
 ## Tuning for Performance
 
 ### For High-Volume Transfers
 
 ```yaml
-scroll:
-  size: 5000         # Larger scroll batches
+search:
+  size: 5000         # Larger search batches
 
 bulk:
   batch_size: 1000   # Larger bulk batches
@@ -189,7 +223,7 @@ bulk:
 ### For Rate-Limited Clusters
 
 ```yaml
-scroll:
+search:
   size: 500          # Smaller batches
 
 bulk:
@@ -212,9 +246,11 @@ retry:
   Duration:              5m32s
 
   Documents:
+    Expected (source):   1,234,567
     Total Processed:     1,234,567
     Successfully Sent:   1,234,555
     Failed:              12
+    Completion:          100.0%
 
   Bulk Requests:
     Total:               2,469
@@ -239,7 +275,3 @@ go build -ldflags "-X github.com/battleroid/es-shuttle/cmd.Version=$VERSION \
                    -X github.com/battleroid/es-shuttle/cmd.BuildDate=$DATE" \
          -o es-shuttle .
 ```
-
-## License
-
-MIT License

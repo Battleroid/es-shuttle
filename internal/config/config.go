@@ -14,7 +14,7 @@ type Config struct {
 	Source      ClusterConfig `mapstructure:"source"`
 	Destination ClusterConfig `mapstructure:"destination"`
 	Indices     []string      `mapstructure:"indices"`
-	Scroll      ScrollConfig  `mapstructure:"scroll"`
+	Search      SearchConfig  `mapstructure:"search"`
 	Bulk        BulkConfig    `mapstructure:"bulk"`
 	Retry       RetryConfig   `mapstructure:"retry"`
 	DLQ         DLQConfig     `mapstructure:"dlq"`
@@ -29,10 +29,9 @@ type ClusterConfig struct {
 	Insecure bool   `mapstructure:"insecure"` // Skip TLS verification
 }
 
-// ScrollConfig holds scroll API configuration
-type ScrollConfig struct {
-	Size    int           `mapstructure:"size"`
-	Timeout time.Duration `mapstructure:"timeout"`
+// SearchConfig holds search/pagination configuration
+type SearchConfig struct {
+	Size int `mapstructure:"size"`
 }
 
 // BulkConfig holds bulk indexing configuration
@@ -67,9 +66,8 @@ type LogConfig struct {
 // DefaultConfig returns a configuration with sensible defaults
 func DefaultConfig() *Config {
 	return &Config{
-		Scroll: ScrollConfig{
-			Size:    1000,
-			Timeout: 5 * time.Minute,
+		Search: SearchConfig{
+			Size: 1000,
 		},
 		Bulk: BulkConfig{
 			BatchSize:   500,
@@ -143,9 +141,8 @@ func Load(configFile string) (*Config, error) {
 }
 
 func setDefaults(v *viper.Viper) {
-	// Scroll defaults
-	v.SetDefault("scroll.size", 1000)
-	v.SetDefault("scroll.timeout", "5m")
+	// Search defaults
+	v.SetDefault("search.size", 1000)
 
 	// Bulk defaults
 	v.SetDefault("bulk.batch_size", 500)
@@ -218,8 +215,8 @@ func (c *Config) Validate() error {
 	if len(c.Indices) == 0 {
 		return fmt.Errorf("at least one index is required")
 	}
-	if c.Scroll.Size <= 0 {
-		return fmt.Errorf("scroll size must be positive")
+	if c.Search.Size <= 0 {
+		return fmt.Errorf("search size must be positive")
 	}
 	if c.Bulk.BatchSize <= 0 {
 		return fmt.Errorf("bulk batch size must be positive")

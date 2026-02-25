@@ -168,33 +168,28 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body []byte
 	}, nil
 }
 
-// Scroll initiates or continues a scroll
-func (c *Client) Scroll(ctx context.Context, index string, scrollTimeout time.Duration, size int, scrollID string) (*ScrollResponse, error) {
-	var path string
-	var body []byte
-	var err error
+// Search performs a search request with optional search_after for pagination.
+// Sorting by _doc ensures consistent ordering for stateless, resumable pagination.
+func (c *Client) Search(ctx context.Context, index string, size int, searchAfter []interface{}) (*SearchResponse, error) {
+	path := fmt.Sprintf("/%s/_search", index)
 
-	if scrollID == "" {
-		// Initial scroll request
-		path = fmt.Sprintf("/%s/_search?scroll=%s", index, formatDuration(scrollTimeout))
-		body, err = json.Marshal(map[string]interface{}{
-			"size": size,
-			"query": map[string]interface{}{
-				"match_all": map[string]interface{}{},
-			},
-			"sort": []string{"_doc"},
-		})
-	} else {
-		// Continue scroll
-		path = "/_search/scroll"
-		body, err = json.Marshal(map[string]interface{}{
-			"scroll":    formatDuration(scrollTimeout),
-			"scroll_id": scrollID,
-		})
+	reqBody := map[string]interface{}{
+		"size": size,
+		"query": map[string]interface{}{
+			"match_all": map[string]interface{}{},
+		},
+		"sort": []interface{}{
+			map[string]string{"_doc": "asc"},
+		},
 	}
 
+	if len(searchAfter) > 0 {
+		reqBody["search_after"] = searchAfter
+	}
+
+	body, err := json.Marshal(reqBody)
 	if err != nil {
-		return nil, fmt.Errorf("marshaling scroll request: %w", err)
+		return nil, fmt.Errorf("marshaling search request: %w", err)
 	}
 
 	resp, err := c.Do(ctx, "POST", path, body)
@@ -203,25 +198,15 @@ func (c *Client) Scroll(ctx context.Context, index string, scrollTimeout time.Du
 	}
 
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("scroll failed with status %d: %s", resp.StatusCode, string(resp.Body))
+		return nil, fmt.Errorf("search failed with status %d: %s", resp.StatusCode, string(resp.Body))
 	}
 
-	var scrollResp ScrollResponse
-	if err := json.Unmarshal(resp.Body, &scrollResp); err != nil {
-		return nil, fmt.Errorf("unmarshaling scroll response: %w", err)
+	var searchResp SearchResponse
+	if err := json.Unmarshal(resp.Body, &searchResp); err != nil {
+		return nil, fmt.Errorf("unmarshaling search response: %w", err)
 	}
 
-	return &scrollResp, nil
-}
-
-// ClearScroll clears a scroll context
-func (c *Client) ClearScroll(ctx context.Context, scrollID string) error {
-	body, _ := json.Marshal(map[string]interface{}{
-		"scroll_id": scrollID,
-	})
-
-	_, err := c.Do(ctx, "DELETE", "/_search/scroll", body)
-	return err
+	return &searchResp, nil
 }
 
 // Bulk performs a bulk indexing request
@@ -300,10 +285,9 @@ func (c *Client) GetIndices(ctx context.Context, pattern string) ([]string, erro
 	return result, nil
 }
 
-// ScrollResponse represents the response from a scroll API call
-type ScrollResponse struct {
-	ScrollID string `json:"_scroll_id"`
-	Hits     struct {
+// SearchResponse represents the response from a search API call
+type SearchResponse struct {
+	Hits struct {
 		Total struct {
 			Value int `json:"value"`
 		} `json:"total"`
@@ -316,6 +300,7 @@ type Hit struct {
 	Index  string          `json:"_index"`
 	ID     string          `json:"_id"`
 	Source json.RawMessage `json:"_source"`
+	Sort   []interface{}   `json:"sort,omitempty"`
 }
 
 // BulkResponse represents the response from a bulk API call

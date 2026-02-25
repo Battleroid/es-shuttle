@@ -22,8 +22,8 @@ var rootCmd = &cobra.Command{
 	Short: "Shuttle data between OpenSearch/Elasticsearch clusters",
 	Long: `es-shuttle is a CLI tool for backfilling data between OpenSearch or Elasticsearch clusters.
 
-It scrolls through source indices and bulk indexes the data to a destination cluster,
-preserving the original document IDs and index names.
+It paginates through source indices using search_after and bulk indexes the data to a
+destination cluster, preserving the original document IDs and index names.
 
 Features:
   - Fault tolerant with retry logic for 429s and server errors

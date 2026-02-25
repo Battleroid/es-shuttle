@@ -30,9 +30,8 @@ var (
 	// Index flags
 	indices []string
 
-	// Scroll flags
-	scrollSize    int
-	scrollTimeout string
+	// Search flags
+	searchSize int
 
 	// Bulk flags
 	bulkBatchSize int
@@ -93,9 +92,8 @@ func init() {
 	// Index flags
 	runCmd.Flags().StringSliceVar(&indices, "indices", nil, "comma-separated list of indices or patterns to shuttle")
 
-	// Scroll flags
-	runCmd.Flags().IntVar(&scrollSize, "scroll-size", 1000, "number of documents per scroll batch")
-	runCmd.Flags().StringVar(&scrollTimeout, "scroll-timeout", "5m", "scroll context timeout")
+	// Search flags
+	runCmd.Flags().IntVar(&searchSize, "search-size", 1000, "number of documents per search batch")
 
 	// Bulk flags
 	runCmd.Flags().IntVar(&bulkBatchSize, "bulk-batch-size", 500, "number of documents per bulk request")
@@ -134,7 +132,7 @@ func runShuttle(cmd *cobra.Command, args []string) error {
 		Str("source", cfg.Source.URL).
 		Str("destination", cfg.Destination.URL).
 		Strs("indices", cfg.Indices).
-		Int("scroll_size", cfg.Scroll.Size).
+		Int("search_size", cfg.Search.Size).
 		Int("bulk_batch_size", cfg.Bulk.BatchSize).
 		Int("bulk_workers", cfg.Bulk.Workers).
 		Bool("dlq_enabled", cfg.DLQ.Enabled).
@@ -215,14 +213,9 @@ func applyCliOverrides(cfg *config.Config) {
 		cfg.Indices = indices
 	}
 
-	// Scroll settings
-	if scrollSize != 1000 {
-		cfg.Scroll.Size = scrollSize
-	}
-	if scrollTimeout != "5m" {
-		if d, err := time.ParseDuration(scrollTimeout); err == nil {
-			cfg.Scroll.Timeout = d
-		}
+	// Search settings
+	if searchSize != 1000 {
+		cfg.Search.Size = searchSize
 	}
 
 	// Bulk settings
